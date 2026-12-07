@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Demo: apoyo a la rehabilitación facial</title>
+<style>
+:root{--bg:#f6f7f9;--fg:#1b1f24;--card:#fff;--mu:#6b7280;--bd:#d0d7de}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1318;--fg:#e6e9ee;--card:#1a2029;--mu:#9aa4b2;--bd:#30363d}}
+body{margin:0;font:16px system-ui,sans-serif;background:var(--bg);color:var(--fg)}
+main{max-width:980px;margin:auto;padding:16px;display:grid;gap:14px}
+h1{font-size:1.4rem;margin:0}.mu{color:var(--mu);font-size:.9rem;margin:0}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+button,select,input{font:inherit;padding:8px 12px;border-radius:8px;border:1px solid var(--bd);background:var(--card);color:var(--fg)}
+button{cursor:pointer}button:disabled{opacity:.45;cursor:default}input{width:64px}
+.grid{display:grid;grid-template-columns:2fr 1fr;gap:14px}@media(max-width:760px){.grid{grid-template-columns:1fr}}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:12px}
+.stage{position:relative;background:#000;border-radius:12px;overflow:hidden;min-height:240px}
+.stage video{width:100%;display:block;transform:scaleX(-1)}
+#cv{position:absolute;inset:0;width:100%;height:100%;transform:scaleX(-1)}
+#msg{position:absolute;left:0;right:0;bottom:0;padding:10px;text-align:center;color:#fff;font-weight:600;background:rgba(0,0,0,.55)}
+#cnt{font-size:1.8rem;font-weight:700}.bw{height:10px;border:1px solid var(--bd);border-radius:6px;overflow:hidden;margin:6px 0}
+#sb{display:block;height:100%;width:0;background:#3fb950}canvas#gr{width:100%;background:transparent;border:1px solid var(--bd);border-radius:8px}
+canvas.rc{width:100%;border:1px solid var(--bd);border-radius:8px;margin:6px 0}ol{margin:6px 0 0 18px;padding:0}li{margin:4px 0}
+</style></head><body><main>
+<h1>Demo: apoyo a la rehabilitación facial</h1>
+<p class="mu">Prototipo de investigación. No emite diagnósticos ni sustituye la valoración del especialista. El video se procesa en tu navegador y no se envía a ningún servidor.</p>
+<div class="bar">
+<select id="ex"><option value="cejas">Elevación de cejas</option><option value="ojos">Cierre de ojos</option><option value="sonrisa">Sonrisa con labios cerrados</option><option value="nariz">Arrugar la nariz</option><option value="labios">Fruncir los labios</option></select>
+<label>Repeticiones <input id="goal" type="number" value="10" min="1" max="30"></label>
+<button id="go">Iniciar cámara</button><button id="cal" disabled>Calibrar (C)</button><button id="fin" disabled>Terminar</button>
+<button id="vz">🔊 Voz: activada</button><button id="csv" disabled>Descargar CSV</button><button id="rb">📊 Resultados</button></div>
+<div class="grid"><div class="stage"><video id="v" playsinline muted></video><canvas id="cv"></canvas><div id="msg">Presiona «Iniciar cámara»</div></div>
+<aside class="card"><div id="cnt">0 / 10</div><div id="sy">Simetría: —</div><div class="bw"><i id="sb"></i></div>
+<canvas id="gr" width="320" height="140"></canvas><small class="mu">Azul: lado derecho del paciente · Rojo: izquierdo</small><p id="res"></p></aside></div>
+<section class="card" id="resp" hidden><b>Resultados</b> <span id="rt" class="mu"></span>
+<div class="bar" style="margin:8px 0"><label>Sesión <select id="sel"></select></label><button id="exp">Exportar historial (.json)</button><button id="imp">Importar historial</button><input id="impf" type="file" accept=".json" hidden></div>
+<canvas id="c1" class="rc" width="640" height="280"></canvas>
+<small class="mu">Barras: simetría de cada intento (verde = válida, roja = no válida). Línea gris: mínimo de 75 %. Líneas: amplitud de la derecha (azul) y de la izquierda (naranja) del paciente, eje derecho.</small>
+<canvas id="c2" class="rc" width="640" height="280"></canvas>
+<small class="mu">General del ejercicio, una marca por sesión: simetría media (azul), tasa de repeticiones válidas (verde) y amplitud del lado débil (naranja, eje derecho).</small></section>
+<section class="card"><b>Instrucciones</b><ol>
+<li>Siéntate de frente a la cámara con buena luz; además procura no tener accesorios en tu rostro como lentes, aretes, bandas, etcétera.</li>
+<li>Presiona <b>Calibrar</b> (o la tecla C) <b>una sola vez</b>: se calibra solo durante 3 segundos. Mantén la cara relajada.</li>
+<li>Tras la cuenta 3-2-1 realiza el gesto, sostenlo un segundo y regresa a reposo. Solo cuentan las repeticiones bien hechas.</li></ol></section>
+</main>
+<script type="module">
+import {FaceLandmarker,FilesetResolver} from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
+const $=i=>document.getElementById(i),med=a=>{const s=[...a].sort((x,y)=>x-y),n=s.length;return n?(n%2?s[(n-1)/2]:(s[n/2-1]+s[n/2])/2):0};
+const sd=a=>{const m=a.reduce((s,x)=>s+x,0)/a.length;return Math.sqrt(a.reduce((s,x)=>s+(x-m)**2,0)/a.length)},avg=(a,k)=>a.reduce((s,x)=>s+x[k],0)/a.length;
+const sym=(a,b)=>{a=Math.max(a,0);b=Math.max(b,0);const m=Math.max(a,b);return m<1e-9?100:100*Math.min(a,b)/m};
+const mn=(R,ids,k)=>ids.reduce((s,i)=>s+R(i)[k],0)/ids.length;
+const ear=(R,[a,b,c,d,e,f])=>{const q=(i,j)=>Math.hypot(R(i)[0]-R(j)[0],R(i)[1]-R(j)[1]);return(q(b,f)+q(c,e))/(2*q(a,d)+1e-9)};
+function frame(L,w,h){const a=L[33],b=L[263],ax=a.x*w,ay=a.y*h,bx=b.x*w,by=b.y*h,iod=Math.hypot(bx-ax,by-ay),t=-Math.atan2(by-ay,bx-ax),c=Math.cos(t),s=Math.sin(t),mx=(ax+bx)/2,my=(ay+by)/2;
+ return{iod,R:i=>{const x=L[i].x*w-mx,y=L[i].y*h-my;return[x*c-y*s,x*s+y*c]}}}
+// Definición de ejercicios (mismas fórmulas y umbrales que los scripts de Python)
+const EX={
+cejas:{rel:1,up:.06,dn:.03,am:.12,pad:.02,mx:.05,lo:-.05,hi:.4,dead:.005,dmin:.8,blink:0,pts:[70,63,105,66,107,300,293,334,296,336,159,386],
+ f:(R,I)=>[(R(159)[1]-mn(R,[70,63,105,66,107],1))/I,(R(386)[1]-mn(R,[300,293,334,296,336],1))/I],a:(s,b)=>(s-b)/b,
+ cue:"levanta las cejas",mas:"Levanta más las cejas.",baj:"Baja las cejas al terminar."},
+ojos:{rel:1,up:.2,dn:.1,am:.7,pad:.05,mx:.06,lo:-.1,hi:1.1,dead:.02,dmin:.6,blink:.35,pts:[33,160,158,133,153,144,263,387,385,362,380,373],
+ f:R=>[ear(R,[33,160,158,133,153,144]),ear(R,[263,387,385,362,380,373])],a:(s,b)=>1-s/b,
+ cue:"cierra los ojos suavemente",mas:"Cierra los ojos con más fuerza.",baj:"Abre los ojos al terminar."},
+sonrisa:{rel:0,up:.04,dn:.02,am:.1,pad:.02,mx:.015,lo:-.05,hi:.4,dead:.003,dmin:.8,blink:0,pts:[61,291,13,14,2],
+ f:(R,I)=>{const r=R(2);return[(r[0]-R(61)[0])/I+(r[1]-R(61)[1])/I,(R(291)[0]-r[0])/I+(r[1]-R(291)[1])/I]},a:(s,b)=>s-b,
+ cue:"sonríe sin abrir los labios",mas:"Sonríe más.",baj:"Relaja la sonrisa al terminar."},
+nariz:{rel:0,up:.015,dn:.008,am:.035,pad:.01,mx:.01,lo:-.02,hi:.12,dead:.002,dmin:.8,blink:0,pts:[129,49,358,279,133,362],
+ f:(R,I)=>[(mn(R,[129,49],1)-R(133)[1])/I,(mn(R,[358,279],1)-R(362)[1])/I],a:(s,b)=>b-s,
+ cue:"frunce la nariz, como ante un olor desagradable",mas:"Frunce más la nariz.",baj:"Relaja la nariz al terminar."},
+labios:{rel:0,up:.025,dn:.012,am:.06,pad:.02,mx:.015,lo:-.03,hi:.2,dead:.002,dmin:.8,blink:0,pts:[61,291,2],
+ f:(R,I)=>[(R(61)[0]-R(2)[0])/I,(R(2)[0]-R(291)[0])/I],a:(s,b)=>s-b,
+ cue:"frunce los labios, como para dar un beso",mas:"Frunce más los labios.",baj:"Relaja los labios al terminar."}};
+//DET-START
+class Det{constructor(c){Object.assign(this,c);this.rs()}
+ rs(){this.st=0;this.ab=0;this.sm=[];this.t0=0;this.tf=0;this.slow=0}
+ upd(t,a,b){const m=(a+b)/2;let ev=null;
+  if(!this.st){if(m>this.up){if(!this.ab){this.tf=t;this.sm=[]}this.ab++;this.sm.push([a,b]);if(this.ab>=3){this.st=1;this.t0=this.tf}}else{this.ab=0;this.sm=[]}}
+  else{this.sm.push([a,b]);if(m<this.dn){ev=this.fin(t);this.rs()}else if(t-this.t0>5&&!this.slow){this.slow=1;ev={k:"slow"}}}
+  return ev}
+ fin(t){const ms=this.sm.map(x=>(x[0]+x[1])/2),pk=Math.max(...ms),sel=this.sm.filter((x,i)=>ms[i]>=.85*pk),pr=avg(sel,0),pl=avg(sel,1),sy=sym(pr,pl),du=t-this.t0;
+  if(du<this.blink)return{k:"blink"};let r="OK";if(pk<this.amin)r="inc";else if(du<this.dmin)r="rap";else if(du>5)r="len";else if(sy<75)r="asi";
+  return{k:"rep",ok:r=="OK",r,pr,pl,sy,du,pk}}}
+//DET-END
+class Sm{constructor(){this.b=[];this.e=null}u(x){this.b.push(x);if(this.b.length>9)this.b.shift();const m=med(this.b);this.e=this.e===null?m:.18*m+.82*this.e;return this.e}r(){this.b=[];this.e=null}}
+// Voz del navegador
+let vozOn=true;const cool={};
+const say=(t,u)=>{if(!vozOn||!window.speechSynthesis)return;if(u)speechSynthesis.cancel();const m=new SpeechSynthesisUtterance(t),vs=speechSynthesis.getVoices();m.lang="es-MX";const v=vs.find(v=>/es[-_]MX/i.test(v.lang))||vs.find(v=>/^es/i.test(v.lang));if(v)m.voice=v;speechSynthesis.speak(m)};
+const say1=(k,t,c=8)=>{const n=performance.now()/1000;if(n-(cool[k]||-1e9)>=c){cool[k]=n;say(t)}};
+let ex=EX.cejas,ph="wait",D=null,base,noise=0,sm=[new Sm(),new Sm()],calib=[],cSkip=8,cEl=0,tPh=0,cnt="",lastT=performance.now()/1000,reps=[],okN=0,hist=[[],[]],lastAct=-1e9,rb=[],dnD=0,up0,dn0,am0,t0=0,live=null,lm_=null,goal=10;
+const video=$("v"),cv=$("cv"),g=cv.getContext("2d"),setMsg=t=>$("msg").textContent=t;
+function intro(){speechSynthesis.cancel();const n=$("ex").selectedOptions[0].text;
+ ["Ejercicio: "+n+".","Uno. Siéntate de frente a la cámara, con buena luz. Además, procura no tener accesorios en tu rostro, como lentes, aretes, bandas, etcétera.","Dos. Presiona calibrar una sola vez. El sistema se calibra solo, durante tres segundos. Mantén la cara relajada.","Tres. Después de la cuenta regresiva, "+ex.cue+". Sostén un segundo, y regresa a reposo."].forEach(t=>say(t))}
+function reset(){ph="wait";D=null;reps=[];okN=0;hist=[[],[]];sm.forEach(s=>s.r());live=null;$("res").textContent="";$("csv").disabled=true;setMsg("Presiona «Calibrar» una sola vez")}
+function startCal(){if(!lm_||ph=="done")return;ph="calib";calib=[];cSkip=8;cEl=0;hist=[[],[]];if(D)D.rs();say("Calibrando. Quédate quieto, con la cara relajada.",1)}
+function finish(){if(ph=="done")return;ph="done";$("fin").disabled=true;const v=reps.filter(r=>r.valida),sy=reps.length?reps.reduce((s,r)=>s+ +r.simetria,0)/reps.length:0,tasa=reps.length?100*v.length/reps.length:0;
+ const key="ses_"+$("ex").value;let H=[];try{H=JSON.parse(localStorage.getItem(key)||"[]")}catch(e){}
+ const prev=H[H.length-1]||null;
+ if(reps.length){const ar=k=>reps.reduce((s,r)=>s+ +r[k],0)/reps.length;H.push({f:new Date().toISOString(),sim:sy,tasa,amp:Math.min(ar("amp_der_pct"),ar("amp_izq_pct")),reps});try{localStorage.setItem(key,JSON.stringify(H.slice(-40)))}catch(e){}}
+ let t=`Intentos: ${reps.length}. Válidas: ${v.length}. Simetría media: ${sy.toFixed(0)}%.`;
+ if(prev){const d=sy-prev.sim;t+=` Frente a la sesión anterior (${new Date(prev.f).toLocaleDateString()}): ${d>5?"mejoró":d<-5?"empeoró":"sin cambio claro"} (${d>=0?"+":""}${d.toFixed(1)} puntos de simetría).`}
+ $("res").textContent=t;setMsg("Sesión terminada");$("csv").disabled=!reps.length;say("Serie terminada. "+t.replace(/%/g," por ciento"),1);showRes()}
+function graph(){const c=$("gr"),x=c.getContext("2d"),w=c.width,h=c.height;x.clearRect(0,0,w,h);if(!D)return;const y=v=>h-(Math.min(Math.max(v,ex.lo),ex.hi)-ex.lo)/(ex.hi-ex.lo)*h;
+ [[D.up,"#d29922"],[D.dn,"#8b949e"],[D.amin,"#3fb950"]].forEach(([v,k])=>{x.strokeStyle=k;x.beginPath();x.moveTo(0,y(v));x.lineTo(w,y(v));x.stroke()});
+ [["#58a6ff",hist[0]],["#f85149",hist[1]]].forEach(([k,hh])=>{x.strokeStyle=k;x.lineWidth=2;x.beginPath();hh.forEach((v,i)=>{const X=i/200*w;i?x.lineTo(X,y(v)):x.moveTo(X,y(v))});x.stroke()});x.lineWidth=1}
+function loop(){requestAnimationFrame(loop);if(!lm_||video.readyState<2)return;
+ const t=performance.now()/1000,W=video.videoWidth,H=video.videoHeight;if(cv.width!=W){cv.width=W;cv.height=H}
+ const L=lm_.detectForVideo(video,performance.now()).faceLandmarks[0],dt=t-lastT;lastT=t;g.clearRect(0,0,W,H);
+ if(!L){sm.forEach(s=>s.r());D&&D.rs();live=null;say1("nf","No detecto tu rostro. Colócate frente a la cámara.");setMsg("No se detecta rostro");return}
+ const{iod,R}=frame(L,W,H),raw=ex.f(R,iod),s=[sm[0].u(raw[0]),sm[1].u(raw[1])];
+ g.fillStyle="#ffd33d";ex.pts.forEach(i=>{g.beginPath();g.arc(L[i].x*W,L[i].y*H,3,0,7);g.fill()});
+ if(ph=="calib"){if(cSkip>0)cSkip--;else{calib.push(s.slice());cEl+=dt}
+  setMsg(`Calibrando… ${Math.max(0,3-cEl).toFixed(1)} s — cara relajada`);
+  if(cEl>=3&&calib.length>=30){base=[med(calib.map(x=>x[0])),med(calib.map(x=>x[1]))];
+   noise=Math.max(sd(calib.map(x=>x[0])),sd(calib.map(x=>x[1])))/(ex.rel?Math.min(base[0],base[1]):1);
+   if(noise>ex.mx){calib=[];cSkip=8;cEl=0;say1("mov","Hubo movimiento. Reintentando. Quédate quieto.",4)}
+   else{up0=Math.max(ex.up,5*noise);dn0=Math.min(Math.max(ex.dn,2.5*noise),.7*up0);am0=Math.max(ex.am,up0+ex.pad);dnD=noise;
+    D=new Det({up:up0,dn:dn0,amin:am0,dmin:ex.dmin,blink:ex.blink});rb=[];lastAct=-1e9;ph="count";tPh=t;cnt="";say("Calibrado. Prepárate.",1)}}}
+ else if(ph=="count"){const e=t-tPh-1.5,l=e<0?"":e<1?"3":e<2?"2":e<3?"1":"¡INICIA!";
+  if(l!=cnt){cnt=l;if(l)say(l=="¡INICIA!"?"¡Inicia! "+ex.cue+".":({3:"Tres.",2:"Dos.",1:"Uno."})[l],1)}
+  setMsg(l||"Calibrado. Prepárate…");if(e>=3.8){ph="run";t0=t;setMsg("Ya puedes empezar: "+ex.cue)}}
+ else if(ph=="run"){const now=t-t0,a=ex.a(s[0],base[0]),b=ex.a(s[1],base[1]),m=(a+b)/2;
+  if(Math.abs(m)>.5*D.up||D.st)lastAct=now;
+  if(now-lastAct>.8&&!D.st&&!D.ab){rb.push(a,b);if(rb.length>120)rb.splice(0,2);base[0]+=.01*(s[0]-base[0]);base[1]+=.01*(s[1]-base[1]);
+   if(rb.length>=40){const md=med(rb),sg=1.4826*med(rb.map(x=>Math.abs(x-md)));dnD=Math.min(Math.max(sg,.0005),3*Math.max(noise,.001));
+    D.up=Math.max(up0,5*dnD);D.dn=Math.min(Math.max(dn0,2.5*dnD),.7*D.up);D.amin=Math.max(am0,D.up+ex.pad)}}
+  const dead=Math.max(2*dnD,ex.dead);hist[0].push(Math.abs(a)>=dead?a:0);hist[1].push(Math.abs(b)>=dead?b:0);hist.forEach(h=>h.length>200&&h.shift());
+  live=m>=D.up?sym(a,b):null;const ev=D.upd(now,a,b);
+  if(ev&&ev.k=="rep"){if(ev.ok)okN++;
+   reps.push({intento:reps.length+1,valida:+ev.ok,motivo:ev.r,amp_der_pct:(ev.pr*100).toFixed(2),amp_izq_pct:(ev.pl*100).toFixed(2),simetria_pct:ev.sy.toFixed(1),duracion_s:ev.du.toFixed(2)});
+   const why={inc:ex.mas,rap:"Fue muy rápido. Sostén el gesto un segundo.",len:"Fue muy lento. "+ex.baj,asi:"Movimiento asimétrico. Intenta mover los dos lados por igual."}[ev.r];
+   if(ev.ok){setMsg(`Repetición ${okN} válida · simetría ${ev.sy.toFixed(0)}%`);if(okN<goal)say(`Repetición válida. Llevas ${okN} de ${goal}.`,1)}
+   else{setMsg("No cuenta: "+why);say("Repetición no válida. "+why,1)}}
+  else if(ev&&ev.k=="slow"){setMsg("Muy lento: "+ex.baj);say("Muy lento. "+ex.baj,1)}
+  if(okN>=goal)finish()}
+ goal=Math.max(1,+$("goal").value||10);$("cnt").textContent=`${okN} / ${goal}`;
+ $("sy").textContent=live===null?"Simetría: — (en reposo)":`Simetría: ${live.toFixed(0)}%`;$("sb").style.width=(live||0)+"%";$("sb").style.background=live>=75?"#3fb950":"#f85149";graph()}
+$("go").onclick=async()=>{$("go").disabled=true;setMsg("Cargando modelo…");
+ const fs=await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm");
+ const mk=d=>FaceLandmarker.createFromOptions(fs,{baseOptions:{modelAssetPath:"https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task",delegate:d},runningMode:"VIDEO",numFaces:1});
+ lm_=await mk("GPU").catch(()=>mk("CPU"));
+ try{video.srcObject=await navigator.mediaDevices.getUserMedia({video:{width:640,height:480}});await video.play()}catch(e){setMsg("No se pudo abrir la cámara (permiso o HTTPS)");return}
+ $("cal").disabled=false;$("fin").disabled=false;reset();intro();loop()};
+$("cal").onclick=startCal;$("fin").onclick=finish;document.addEventListener("keydown",e=>{if(e.key.toLowerCase()=="c")startCal();if(e.key.toLowerCase()=="v")$("vz").click()});
+$("ex").onchange=()=>{ex=EX[$("ex").value];if(lm_){reset();intro()}};
+$("vz").onclick=()=>{vozOn=!vozOn;speechSynthesis.cancel();$("vz").textContent=vozOn?"🔊 Voz: activada":"🔇 Voz: desactivada";if(vozOn)say("Voz activada.")};
+$("csv").onclick=()=>{const k=Object.keys(reps[0]),c=[k.join(","),...reps.map(r=>k.map(x=>r[x]).join(","))].join("\n");
+ const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([c],{type:"text/csv"}));a.download=`${$("ex").value}_${new Date().toISOString().slice(0,19).replace(/[:T]/g,"-")}.csv`;a.click()};
+//PLOT-START
+function plot(c,title,n,bars,lines,labels,rmax){const x=c.getContext("2d"),w=c.width,h=c.height,fg=getComputedStyle(document.body).color,L=40,Rr=rmax?44:12,T=28,B=30,pw=w-L-Rr,ph=h-T-B;
+ x.clearRect(0,0,w,h);x.fillStyle=fg;x.font="13px system-ui";x.fillText(title,L,16);
+ const X=i=>L+pw*(n>1?(i+.5)/n:.5),Y=v=>T+ph*(1-Math.min(Math.max(v,0),100)/100),YR=v=>T+ph*(1-Math.min(Math.max(v,0),rmax)/rmax);
+ x.globalAlpha=.25;x.strokeStyle=fg;[0,25,50,75,100].forEach(v=>{x.beginPath();x.moveTo(L,Y(v));x.lineTo(L+pw,Y(v));x.stroke()});x.globalAlpha=1;
+ [0,50,100].forEach(v=>x.fillText(v+"%",4,Y(v)+4));if(rmax){x.fillText("0",L+pw+6,Y(0)+4);x.fillText(rmax.toFixed(1),L+pw+6,T+8)}
+ bars.forEach(b=>{x.fillStyle=b.c;const bw=Math.max(4,pw/n*.6);x.fillRect(X(b.i)-bw/2,Y(b.v),bw,Y(0)-Y(b.v))});
+ x.fillStyle=fg;labels.forEach((t,i)=>{if(n<=14||i%Math.ceil(n/14)==0)x.fillText(t,X(i)-6,h-10)});
+ lines.forEach(l=>{x.strokeStyle=l.c;x.fillStyle=l.c;x.lineWidth=2;const yy=v=>l.r?YR(v):Y(v);x.beginPath();l.d.forEach((v,i)=>i?x.lineTo(X(i),yy(v)):x.moveTo(X(i),yy(v)));x.stroke();
+  if(!l.nd)l.d.forEach((v,i)=>{x.beginPath();x.arc(X(i),yy(v),3.5,0,7);x.fill()})});x.lineWidth=1}
+//PLOT-END
+const hist_=()=>{try{return JSON.parse(localStorage.getItem("ses_"+$("ex").value)||"[]")}catch(e){return[]}};
+function drawSes(H){const s=H[+$("sel").value];if(!s)return;const n=s.reps.length,mx=Math.max(1,...s.reps.flatMap(r=>[+r.amp_der_pct,+r.amp_izq_pct]))*1.1;
+ plot($("c1"),"Sesión seleccionada: resultados por intento",n,s.reps.map((r,i)=>({i,v:+r.simetria_pct,c:r.valida?"#3fb950":"#f85149"})),
+  [{d:Array(n).fill(75),c:"#8b949e",nd:1},{d:s.reps.map(r=>+r.amp_der_pct),c:"#58a6ff",r:1},{d:s.reps.map(r=>+r.amp_izq_pct),c:"#f0883e",r:1}],s.reps.map(r=>r.intento),mx)}
+function drawGen(H){const n=H.length,mx=Math.max(1,...H.map(s=>s.amp))*1.1;
+ plot($("c2"),"General: evolución por sesión (S1 = la primera)",n,[],[{d:H.map(s=>s.sim),c:"#58a6ff"},{d:H.map(s=>s.tasa),c:"#3fb950"},{d:H.map(s=>s.amp),c:"#f0883e",r:1}],H.map((s,i)=>"S"+(i+1)),mx)}
+function showRes(){const H=hist_(),r=$("resp");r.hidden=false;
+ $("sel").innerHTML=H.map((s,i)=>`<option value="${i}">S${i+1} · ${new Date(s.f).toLocaleString("es-MX",{dateStyle:"short",timeStyle:"short"})}</option>`).reverse().join("");
+ if(!H.length){$("rt").textContent="— Aún no hay sesiones terminadas de este ejercicio en este navegador.";["c1","c2"].forEach(i=>$(i).getContext("2d").clearRect(0,0,640,280));return}
+ $("rt").textContent=`— ${H.length} sesión(es) guardada(s) en este navegador para «${$("ex").selectedOptions[0].text}».`;drawSes(H);drawGen(H);r.scrollIntoView({behavior:"smooth"})}
+$("rb").onclick=showRes;$("sel").onchange=()=>drawSes(hist_());
+$("exp").onclick=()=>{const o={};Object.keys(EX).forEach(k=>o[k]=localStorage.getItem("ses_"+k));
+ const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([JSON.stringify(o)],{type:"application/json"}));a.download="historial_rehabilitacion.json";a.click()};
+$("imp").onclick=()=>$("impf").click();
+$("impf").onchange=async e=>{try{const o=JSON.parse(await e.target.files[0].text());
+ Object.keys(EX).forEach(k=>{if(!o[k])return;const cur=JSON.parse(localStorage.getItem("ses_"+k)||"[]"),seen=new Set(cur.map(s=>s.f));
+  localStorage.setItem("ses_"+k,JSON.stringify([...cur,...JSON.parse(o[k]).filter(s=>!seen.has(s.f))].sort((a,b)=>a.f<b.f?-1:1).slice(-40)))});showRes()}catch(err){$("rt").textContent="— Archivo no válido."}};
+</script></body></html>
